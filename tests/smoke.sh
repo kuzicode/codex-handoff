@@ -13,6 +13,7 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_CODEX_LOG"
+[ -z "${FAKE_EDIT:-}" ] || seq 1 "${FAKE_LINES:-3}" >> "$FAKE_EDIT"
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done
 [ -z "$out" ] || echo "fake report for: $1 $2" > "$out"
@@ -79,7 +80,7 @@ grep -q '^## Result — run ' "$h" && grep -q 'fake report for: exec -C' "$h" &&
 tid=$(cat "${h%.md}.thread" 2>/dev/null)
 [ -n "$tid" ] && grep -q "thread=$tid" "$h" && ok "run binds thread id to handoff ($tid)" || bad "thread not stored"
 bash "$S" review --cwd "$repo" >/dev/null 2>&1   # an unrelated session in the same dir, newer than run
-echo "fix this" > "$tmp/fix.md"
+printf 'Root cause: stale cache key; keying by date removes the class\n1. fix this\n' > "$tmp/fix.md"
 bash "$S" resume --cwd "$repo" --brief "$tmp/fix.md" --append-to "$h" >/dev/null 2>&1
 tail -1 "$FAKE_CODEX_LOG" | grep -q -- "exec resume .* $tid -\$" && ok "resume continues the bound thread, not the newer review" || bad "resume thread: $(tail -1 "$FAKE_CODEX_LOG")"
 ! tail -1 "$FAKE_CODEX_LOG" | grep -q -- '--last' && ok "resume did not use --last" || bad "resume used --last"
@@ -91,6 +92,38 @@ bash "$S" run --cwd "$repo" --brief "$h" --no-append >/dev/null 2>&1
 [ -d "${h%.md}.logs" ] && ok "logs beside handoff file" || bad "logs dir"
 expect_out  "list shows handoff with results"   "(2 results)"                      bash "$S" list --cwd "$repo"
 [ -z "$(git -C "$repo" status --porcelain)" ] && ok "repo still clean after run/resume" || bad "repo dirtied"
+
+echo "convergence rules (fake codex)"
+repo2="$tmp/repo2"; mkdir -p "$repo2"; git -C "$repo2" init -q
+g=$(bash "$S" new --cwd "$repo2" --slug loop --plan-ref "M9-1")
+runs() { wc -l < "$FAKE_CODEX_LOG" | tr -d ' '; }
+R() { bash "$S" resume --cwd "$repo2" --append-to "$g" "$@"; }
+bash "$S" run --cwd "$repo2" --brief "$g" >/dev/null 2>&1
+grep -q '^## Result — run .* tree=unchanged$' "$g" && ok "stopped run is marked tree=unchanged" || bad "tree=unchanged"
+echo "use option B" > "$tmp/amend.md"
+FAKE_EDIT="$repo2/app.js" R --brief "$tmp/amend.md" --kind amend >/dev/null 2>&1 && ok "amend allowed after a no-change stop" || bad "amend"
+grep -q 'kind=amend tree=changed$' "$g" && grep -q 'Size vs HEAD: 1 files, +3 / -0' "$g" && ok "size counts untracked files" || bad "size line"
+expect_fail "amend refused once files changed" R --brief "$tmp/amend.md" --kind amend
+n=$(runs); expect_out "fix without Root cause refused" "Root cause" R --brief "$tmp/amend.md"
+echo "Root cause: <why>" > "$tmp/ph.md"; expect_fail "placeholder Root cause refused" R --brief "$tmp/ph.md"
+[ "$n" = "$(runs)" ] && ok "refusals never start codex" || bad "refusal started codex"
+R --brief "$tmp/fix.md" >/dev/null 2>&1 && ok "fix 1 (amend was not counted)" || bad "fix 1"
+printf '**根因**：锁放错层级，移到入口后整类消失\n' > "$tmp/zh.md"
+o=$(FAKE_EDIT="$repo2/app.js" FAKE_LINES=60 R --brief - < "$tmp/zh.md" 2>&1) && ok "fix 2 (Chinese label, stdin)" || bad "fix 2: $o"
+printf '%s' "$o" | grep -q 'grew non-test code by 60 lines' && ok "growing fix prints a note" || bad "growth note: $o"
+expect_out "fix 3 refused" "Stop patching" R --brief "$tmp/fix.md"
+R --brief "$tmp/fix.md" --user-approved "fix only the typo" >/dev/null 2>&1 && grep -q 'extra round: "fix only the typo"' "$g" && ok "one approved extra round, words recorded" || bad "approved round"
+expect_out "fix 4 refused even with approval" "no more allowed" R --brief "$tmp/fix.md" --user-approved "again"
+expect_fail "resume --no-append cannot dodge the count" R --brief "$tmp/fix.md" --no-append
+expect_fail "resume --thread without --append-to cannot dodge the count" bash "$S" resume --cwd "$repo2" --brief "$tmp/fix.md" --thread abc
+expect_out "same plan ref without --supersedes warns" "WARNING" bash "$S" new --cwd "$repo2" --slug again --plan-ref "M9-1"
+v=$(bash "$S" new --cwd "$repo2" --slug v2 --plan-ref "M9-1" --supersedes "$g" 2>"$tmp/err")
+grep -q "^Supersedes: .*(3 fix rounds)" "$v" && [ ! -s "$tmp/err" ] && ok "--supersedes recorded, no warning" || bad "--supersedes"
+expect_fail "superseding run needs a filled Root cause" bash "$S" run --cwd "$repo2" --brief "$v"
+printf 'Root cause: two owners of one state; now one\n' >> "$v"
+bash "$S" run --cwd "$repo2" --brief "$v" >/dev/null 2>&1 && ok "superseding run with Root cause" || bad "superseding run"
+old="$tmp/old.md"; printf '## Result — resume 2026-01-01 10:00 exit=0 thread=t1\n%.0s' 1 2 3 4 > "$old"; echo t1 > "$tmp/old.thread"
+bash "$S" resume --cwd "$repo2" --brief "$tmp/fix.md" --append-to "$old" >/dev/null 2>&1 && ok "older handoffs without kind= still resume" || bad "old handoff"
 
 echo "safety"
 grep -v '^#' "$S" | grep -q -- '--dangerously' && bad "no --dangerously-* flags" || ok "no --dangerously-* flags"

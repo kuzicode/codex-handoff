@@ -17,9 +17,13 @@ Plan ref: <PLAN_REF>   ·   Repo: <REPO>
 - Key files / functions: …
 - Existing contracts touched: … (each reused constant / enum / aggregator / payload field → its writers and consumers, reuse or new, fallback for old caches or rows missing the field)
 
+## Fit & accepted limits
+- How it is really used: … (scale, attended or not, what the user does by hand)
+- Simplest acceptable behaviour: …   ·   Accepted gaps / delays: … (do not add machinery for these, do not stop for them)
+
 ## Invariants & Contracts (keep the sections that apply, delete the rest)
 State / money / concurrency / quota / clock:
-- Global invariants: … (e.g. monotonic state or timestamp ordering, clock-domain separation, cross-tenant/cross-entity isolation)
+- Global invariants (achievable with the primitives at hand; bound the gap instead of writing "never"): … (e.g. monotonic state or timestamp ordering, clock-domain separation, cross-tenant/cross-entity isolation)
 - Failure & retry matrix: … (expected behavior on 4xx/5xx/timeout/quota-exhaustion, fail-fast check ordering, retry budget headroom)
 Read-only aggregation:
 - Definitions & honesty: … (which states count, e.g. include "closing"; unknown → null or "partial", never a silent 0; existing totals or reducers that must follow the same rule)
@@ -71,19 +75,17 @@ Do not end the report with a question.
 
 ## Fix round (for `resume`)
 
-Write the fix round as a short file of its own, or append it under the handoff file. The session already has the context, so keep it short.
-
-If any fix **introduces or alters a lock, queue, backoff, cache, state transition, or schema column**, include a 3-line **Coupling check** so the fix does not break sibling paths or global schedulers.
+A short file of its own: the session already has the context. Pass the root-cause gate first (SKILL.md step 5); the script refuses a fix brief without a filled-in `Root cause:` line.
 
 ```markdown
-Fix round <n> — findings to fix (keep everything else unchanged):
+Fix round <n> — fix only these, keep everything else unchanged:
+Root cause: <one sentence: the cause, and why this removes the whole class>
+Mechanism(s): <tag, e.g. "cache key"; must not repeat a tag from an earlier round>
 1. [P0] <file:line> — <what is wrong> → <expected behaviour + regression assertion>
-2. [P1] …
 
-Coupling check (include whenever adding/changing a lock, backoff, queue, cache, state field, or schema):
-- Scope & release: gate only the failing I/O, release as soon as it settles, never block healthy sibling reads.
-- Cross-entity & scheduler: ensure cooldown/backoff does not starve other entities or leave stale global queue tickets.
-- Cache safety: never persist unconfirmed/lagging samples that could poison fallback paths during a later outage.
-
+Prefer deleting code. If the fix needs a new state, timer, mode, lock or special-case branch, stop and report: that is a redesign.
+Coupling check (only when an existing lock, cache, queue, state or schema column is touched): who else reads or waits on it, when is it released, can a failed or stale sample be stored?
 Re-run the fast inner-loop acceptance commands and report in the same format. Do not end with a question.
 ```
+
+Answering a stop (`--kind amend`, only if the stop changed no files) needs no root cause: state the ruling and what it changes in the handoff.
