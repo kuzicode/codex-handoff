@@ -2,7 +2,7 @@
 
 A handoff file is the **work order for one block** of an already-approved plan. It is not a second plan.
 - It references the plan of record (e.g. `docs/plan.md` M3, or an Issue / PR) instead of restating goals.
-- It adds only what the plan lacks: block scope, invariants, boundary cases, files not to touch, stop conditions, hard limits, two-tier acceptance commands and the report format.
+- It adds only what the plan lacks: block scope, files not to touch, stop conditions, hard limits, two-tier acceptance commands and the report format. Risky blocks (money, state machines, concurrency, clocks, shared quotas) also get fit, invariants and boundary cases; ordinary blocks delete those sections.
 
 Create one with `codex-task.sh new --cwd <repo> --slug <name> --plan-ref <M3-2>`. That fills in the skeleton below and stores the file outside the repo.
 Write it in the user's language. After each `run` / `resume`, Codex's report is appended under `## Result — …`.
@@ -17,11 +17,11 @@ Plan ref: <PLAN_REF>   ·   Repo: <REPO>
 - Key files / functions: …
 - Existing contracts touched: … (each reused constant / enum / aggregator / payload field → its writers and consumers, reuse or new, fallback for old caches or rows missing the field)
 
-## Fit & accepted limits
+## Fit & accepted limits (risky blocks only)
 - How it is really used: … (scale, attended or not, what the user does by hand)
 - Simplest acceptable behaviour: …   ·   Accepted gaps / delays: … (do not add machinery for these, do not stop for them)
 
-## Invariants & Contracts (keep the sections that apply, delete the rest)
+## Invariants & Contracts (risky blocks only; keep the sections that apply)
 State / money / concurrency / quota / clock:
 - Global invariants (achievable with the primitives at hand; bound the gap instead of writing "never"): … (e.g. monotonic state or timestamp ordering, clock-domain separation, cross-tenant/cross-entity isolation)
 - Failure & retry matrix: … (expected behavior on 4xx/5xx/timeout/quota-exhaustion, fail-fast check ordering, retry budget headroom)
@@ -55,7 +55,7 @@ Codex runs (fast inner-loop only; repo root):
     <lint / typecheck>                              # expect: clean
     <block-local offline tests (focused subset)>    # expect: no FAIL
 
-Must-prove boundary cases (encode as offline assertions):
+Must-prove boundary cases (risky blocks only; encode as offline assertions):
 - <adversarial scenario 1 — e.g. clock skew, partial failure, retry under quota>
 - <adversarial scenario 2>
 
@@ -75,7 +75,7 @@ Do not end the report with a question.
 
 ## Fix round (for `resume`)
 
-A short file of its own: the session already has the context. Pass the root-cause gate first (SKILL.md step 5); the script refuses a fix brief without a filled-in `Root cause:` line.
+A short file of its own: the session already has the context. Pass the root-cause gate first (SKILL.md "Review and fixes"); the script refuses a fix brief without a filled-in `Root cause:` line.
 
 ```markdown
 Fix round <n> — fix only these, keep everything else unchanged:

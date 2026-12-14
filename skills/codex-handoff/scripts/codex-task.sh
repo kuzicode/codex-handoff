@@ -17,7 +17,7 @@
 #                                            second-opinion review, enforced read-only:
 #                                            read-only sandbox, user config / MCP / plugins not loaded
 # Options:
-#   --effort low|medium|high|xhigh   reasoning effort (default: high)
+#   --effort low|medium|high|xhigh|max|ultra   reasoning effort (default: high; ultra lets Codex delegate internally)
 #   --user-approved "WORDS"          (resume) the user's own words allowing ONE fix round past the limit
 #   --worktree                       (run) let Codex work in a new managed git worktree
 #   --append-to FILE                 (run/resume) handoff file to append the report to (default: --brief)
@@ -74,7 +74,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$effort" in low|medium|high|xhigh) ;; *) die "--effort must be low|medium|high|xhigh" ;; esac
+case "$effort" in
+  low|medium|high|xhigh|max|ultra) ;;
+  persistent) die "--effort persistent keeps working past the block; a handoff must stop and report. Use high|xhigh|max|ultra" ;;
+  *) die "--effort must be low|medium|high|xhigh|max|ultra" ;;
+esac
 case "$kind" in fix|amend) ;; *) die "--kind must be fix|amend" ;; esac
 
 if [ "$cmd" = check ]; then
@@ -97,6 +101,26 @@ stamp=$(date +%Y%m%d-%H%M%S)
 fix_rounds() { grep -cE '^## Result — resume .* exit=0 .*kind=fix' "$1" || true; }
 # A filled-in "Root cause: ..." line; a <placeholder> does not count.
 has_root_cause() { grep -qiE '^[-*#[:space:]]*(root cause|根因)[*]*(:|：)[*[:space:]]*[^*<[:space:]]' "$1"; }
+# Read a top-level quoted string value from Codex config.toml (before any [section]).
+cfg_top_val() {
+  local cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  [ -f "$cfg" ] || return 0
+  awk -v k="$1" '/^\[/{exit} $0 ~ ("^" k "[ \t]*="){sub("^" k "[ \t]*=[ \t]*\"", ""); sub("\".*$", ""); print; exit}' "$cfg"
+}
+# Best-effort read-only lookup of the model recorded for a Codex thread (never fails).
+thread_model() {
+  local tid="$1" handoff="${2:-}" m="" db=""
+  if command -v sqlite3 >/dev/null 2>&1; then
+    db=$(ls -1t "${CODEX_HOME:-$HOME/.codex}"/state_*.sqlite 2>/dev/null | head -1 || true)
+    if [ -n "$db" ] && [ -f "$db" ]; then
+      m=$(sqlite3 -readonly "$db" "SELECT COALESCE(model,'') FROM threads WHERE id = '$tid' LIMIT 1;" 2>/dev/null || true)
+    fi
+  fi
+  if [ -z "$m" ] && [ -n "$handoff" ] && [ -f "$handoff" ]; then
+    m=$(grep '^## Result — run ' "$handoff" 2>/dev/null | grep -F " thread=$tid " | tail -1 | sed -n 's/.* model=\([^[:space:]]*\).*/\1/p' || true)
+  fi
+  printf '%s' "$m"
+}
 
 # Working-tree fingerprint and size relative to HEAD, untracked files included.
 base_rev() { git -C "$repo_root" rev-parse -q --verify HEAD 2>/dev/null || git -C "$repo_root" hash-object -t tree /dev/null; }
@@ -194,13 +218,13 @@ case "$cmd" in
     #  - `review` has no -s flag: set the sandbox via config;
     #  - --ignore-user-config drops every MCP server and plugin (their tools run outside the
     #    sandbox; plugin-provided servers can't be disabled one by one). Auth is kept.
-    #  - carry over only the user's own top-level `model` so the review uses the same model.
+    #  - carry over only the user's own top-level `model` and `service_tier` (speed), so the review
+    #    matches the user's setup; nothing else from config.toml is loaded.
     argv=(codex exec review --ignore-user-config -c 'sandbox_mode="read-only"' -c "$effort_cfg")
-    cfg_toml="${CODEX_HOME:-$HOME/.codex}/config.toml"
-    if [ -f "$cfg_toml" ]; then
-      user_model=$(awk '/^\[/{exit} /^model[ \t]*=/{sub(/^model[ \t]*=[ \t]*"/,""); sub(/".*$/,""); print; exit}' "$cfg_toml")
-      [ -z "$user_model" ] || argv+=(-c "model=\"$user_model\"")
-    fi
+    user_model=$(cfg_top_val model)
+    [ -z "$user_model" ] || argv+=(-c "model=\"$user_model\"")
+    user_tier=$(cfg_top_val service_tier)
+    [ -z "$user_tier" ] || argv+=(-c "service_tier=\"$user_tier\"")
     argv+=(-o "$out/report.md")
     [ -n "$scope" ] || scope="--uncommitted"
     if [ -z "$focus" ]; then
@@ -215,6 +239,16 @@ case "$cmd" in
       argv+=("Review $what. Report concrete bugs with file:line, severity (P0/P1/P2) and a failure scenario. Focus: $focus")
     fi ;;
 esac
+
+cur_model=$(cfg_top_val model)
+model_warn=""
+if [ "$cmd" = resume ] && [ -n "$thread" ]; then
+  prev_model=$(thread_model "$thread" "${append_to:-}")
+  if [ -n "$cur_model" ] && [ -n "$prev_model" ] && [ "$cur_model" != "$prev_model" ]; then
+    model_warn="WARNING: resuming thread $thread recorded with model=$prev_model while config.toml sets model=$cur_model (use 'new --supersedes' to start fresh on $cur_model)"
+    echo "codex-task: $model_warn" >&2
+  fi
+fi
 
 if [ "$dry" = 1 ]; then
   printf 'cd %q &&' "$cwd"; printf ' %q' "${argv[@]}"
@@ -238,7 +272,7 @@ if [ "$cmd" = resume ] && [ "$kind" = fix ]; then
   has_root_cause "$brief" || die "fix brief needs a 'Root cause:' line: the cause, and why this fix removes the whole class"
   rounds=$(fix_rounds "$append_to")
   [ "$rounds" -lt 3 ] || die "$rounds fix rounds used, no more allowed: simplify or redesign in a new handoff (new --supersedes)"
-  [ "$rounds" -lt 2 ] || [ -n "$approved" ] || die "2 fix rounds used. Stop patching: remove the mechanism, relax the requirement or redesign (new --supersedes); see SKILL.md step 5"
+  [ "$rounds" -lt 2 ] || [ -n "$approved" ] || die "2 fix rounds used. Stop patching: remove the mechanism, relax the requirement or redesign (new --supersedes); see SKILL.md \"Review and fixes\""
 elif [ "$cmd" = resume ]; then
   last=$(grep '^## Result — ' "$append_to" | tail -1)
   case "$last" in *" tree=unchanged"*) ;; *) die "amend is only for answering a stop that changed no files; use --kind fix" ;; esac
@@ -278,8 +312,10 @@ if [ "$cmd" != review ]; then
 fi
 if [ "$cmd" != review ] && [ "$append" = 1 ]; then
   { printf '\n## Result — %s %s exit=%s thread=%s' "$cmd" "$(date '+%Y-%m-%d %H:%M')" "$rc" "${thread:-?}"
+    [ "$cmd" != run ] || [ -z "$cur_model" ] || printf ' model=%s' "$cur_model"
     [ "$cmd" = run ] || printf ' kind=%s' "$kind"
     printf ' tree=%s\n\n' "$tree"
+    [ -z "$model_warn" ] || printf '%s\n\n' "$model_warn"
     [ -z "$approved" ] || printf 'User approval for an extra round: "%s"\n\n' "$approved"
     printf '%s\n' "$size" ${note:+"$note"}
     printf '\n%s\n' "$report"; } >> "$append_to"

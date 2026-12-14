@@ -1,6 +1,6 @@
 # Commander review checklist
 
-Do this after every `run` / `resume`, before committing. While you review, don't edit Codex's block. The only exception is a one- or two-line obvious typo.
+For risky blocks (money, trading, data writes, auth, deletion), go through this after `run` / `resume` and before committing. For other blocks, run the acceptance commands and read the diff; that is enough. While you review, don't edit Codex's block. The only exception is a one- or two-line obvious typo.
 
 1. **Read the report, then distrust it.**
    - Rerun the acceptance suite locally, plus the **full cross-module regression suite** that Codex skipped in its fast inner-loop.
@@ -24,8 +24,8 @@ Do this after every `run` / `resume`, before committing. While you review, don't
    - **Known limit**: needs two or more independent faults or a millisecond coincidence, and recovery is bounded. Log it, don't fix it. An unrecoverable loss from a single fault can never be downgraded to this.
    - **P2**: style, naming, telemetry. Record it.
    - A large loss the user hasn't accepted goes to the user, not into another loop.
-6. **Second opinion when risky.** See SKILL.md step 6. Build `--focus` from Step 3's inventory in neutral engineering words (attack phrasing can trip content filters).
-7. **Root-cause gate, fix, closed recheck.** See SKILL.md step 5.
+6. **Second opinion when risky.** Run `review --uncommitted --focus "…"`; its grades are advice, regrade them yourself. Build `--focus` from Step 3's inventory in neutral engineering words (attack phrasing can trip content filters).
+7. **Root-cause gate, fix, closed recheck.** See SKILL.md "Review and fixes".
    - Put a mechanism tag on every P0/P1 (e.g. "cache key", "lease renewal") and compare with earlier rounds. A repeated tag ends patching.
    - Read the `Size vs HEAD` line: a fix that grows non-test code is usually new machinery.
    - Recheck = previous findings + regressions in the fix diff. A new finding outside that goes to the backlog, unless it is a P0. After a fix under 15 lines with a regression test, verify locally and close.

@@ -5,6 +5,7 @@ set -u
 S="$(cd "$(dirname "$0")/.." && pwd)/skills/codex-handoff/scripts/codex-task.sh"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export CODEX_HANDOFF_HOME="$tmp/state"
+export CODEX_HOME="$tmp/empty-codex-home"
 repo="$tmp/repo"; mkdir -p "$repo"; git -C "$repo" init -q
 echo "do something" > "$tmp/brief.md"
 
@@ -38,6 +39,8 @@ expect_fail() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name (
 echo "dry-run command shapes"
 expect_out  "run uses workspace-write"          "-s workspace-write"               bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --dry-run
 expect_out  "run sets effort"                   'model_reasoning_effort=\"medium\"' bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort medium --dry-run
+expect_out  "run allows max effort"             'model_reasoning_effort=\"max\"'    bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort max --dry-run
+expect_out  "run allows ultra effort"           'model_reasoning_effort=\"ultra\"'  bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort ultra --dry-run
 expect_out  "run reads brief from file"         "< $tmp/brief.md"                  bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --dry-run
 expect_out  "run --worktree passes through"     "--worktree"                       bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --worktree --dry-run
 o=$(bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --dry-run); printf '%s' "$o" | grep -q -- '--worktree' && bad "no --worktree by default" || ok "no --worktree by default"
@@ -48,10 +51,11 @@ expect_fail "resume rejects odd thread id"      bash "$S" resume --cwd "$repo" -
 expect_out  "resume sets sandbox via config"    'sandbox_mode=\"workspace-write\"' bash "$S" resume --cwd "$repo" --brief - --last --dry-run
 expect_out  "review sandbox is read-only"       'sandbox_mode=\"read-only\"'      bash "$S" review --cwd "$repo" --dry-run
 expect_out  "review ignores user config (no MCP / plugins)" "--ignore-user-config"   bash "$S" review --cwd "$repo" --dry-run
-mkdir -p "$tmp/codexhome"; printf 'model = "user-model"\n[profiles.x]\nmodel = "other"\n' > "$tmp/codexhome/config.toml"
+mkdir -p "$tmp/codexhome"; printf 'model = "user-model"\nservice_tier = "fast"\n[profiles.x]\nmodel = "other"\nservice_tier = "flex"\n' > "$tmp/codexhome/config.toml"
 expect_out  "review carries the user's top-level model" 'model=\"user-model\"'  env CODEX_HOME="$tmp/codexhome" bash "$S" review --cwd "$repo" --dry-run
-o=$(env CODEX_HOME="$tmp/codexhome" bash "$S" review --cwd "$repo" --dry-run 2>&1); printf '%s' "$o" | grep -q 'other' && bad "review ignores profile models" || ok "review ignores profile models"
-o=$(env CODEX_HOME="$tmp/none" bash "$S" review --cwd "$repo" --dry-run 2>&1); printf '%s' "$o" | grep -q 'model=' && bad "no model when user sets none" || ok "no model when user sets none"
+expect_out  "review carries the user's top-level service_tier" 'service_tier=\"fast\"' env CODEX_HOME="$tmp/codexhome" bash "$S" review --cwd "$repo" --dry-run
+o=$(env CODEX_HOME="$tmp/codexhome" bash "$S" review --cwd "$repo" --dry-run 2>&1); printf '%s' "$o" | grep -q 'other\|flex' && bad "review ignores profile model/tier" || ok "review ignores profile model/tier"
+o=$(env CODEX_HOME="$tmp/none" bash "$S" review --cwd "$repo" --dry-run 2>&1); printf '%s' "$o" | grep -q 'model=\|service_tier=' && bad "no model/tier when user sets none" || ok "no model/tier when user sets none"
 expect_out  "review --uncommitted default"      "--uncommitted"                    bash "$S" review --cwd "$repo" --dry-run
 expect_out  "review --base"                     "--base main"                      bash "$S" review --cwd "$repo" --base main --dry-run
 expect_out  "review --focus folds scope"        "relative\\ to\\ main"             bash "$S" review --cwd "$repo" --base main --focus "money paths" --dry-run
@@ -63,7 +67,9 @@ expect_fail "unknown subcommand"                bash "$S" frobnicate
 expect_fail "missing --cwd"                     bash "$S" run --brief "$tmp/brief.md" --dry-run
 expect_fail "missing --brief"                   bash "$S" run --cwd "$repo" --dry-run
 expect_fail "missing brief file"                bash "$S" run --cwd "$repo" --brief "$tmp/nope.md" --dry-run
-expect_fail "bad effort"                        bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort max --dry-run
+expect_fail "bad effort"                        bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort bogus --dry-run
+expect_fail "persistent effort refused"         bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort persistent --dry-run
+expect_out  "persistent effort message"         "keeps working past the block"     bash "$S" run --cwd "$repo" --brief "$tmp/brief.md" --effort persistent --dry-run
 expect_fail "bad cwd"                           bash "$S" run --cwd "$tmp/nope" --brief "$tmp/brief.md" --dry-run
 expect_fail "new needs --slug"                  bash "$S" new --cwd "$repo"
 expect_fail "missing --append-to file"          bash "$S" resume --cwd "$repo" --brief "$tmp/brief.md" --append-to "$tmp/nope.md" --dry-run
@@ -124,6 +130,17 @@ printf 'Root cause: two owners of one state; now one\n' >> "$v"
 bash "$S" run --cwd "$repo2" --brief "$v" >/dev/null 2>&1 && ok "superseding run with Root cause" || bad "superseding run"
 old="$tmp/old.md"; printf '## Result — resume 2026-01-01 10:00 exit=0 thread=t1\n%.0s' 1 2 3 4 > "$old"; echo t1 > "$tmp/old.thread"
 bash "$S" resume --cwd "$repo2" --brief "$tmp/fix.md" --append-to "$old" >/dev/null 2>&1 && ok "older handoffs without kind= still resume" || bad "old handoff"
+
+echo "model mismatch warning (fake codex)"
+mhome="$tmp/mhome"; mkdir -p "$mhome"
+printf 'model = "model-a"\n' > "$mhome/config.toml"
+mh=$(bash "$S" new --cwd "$repo2" --slug model-check --plan-ref "M10-1")
+env CODEX_HOME="$mhome" bash "$S" run --cwd "$repo2" --brief "$mh" >/dev/null 2>&1
+grep -q '^## Result — run .* model=model-a ' "$mh" && ok "run records model from config.toml" || bad "run did not record model"
+printf 'model = "model-b"\n' > "$mhome/config.toml"
+mo=$(env CODEX_HOME="$mhome" bash "$S" resume --cwd "$repo2" --brief "$tmp/fix.md" --append-to "$mh" 2>&1)
+printf '%s' "$mo" | grep -q 'recorded with model=model-a while config.toml sets model=model-b' && ok "resume warns on model switch (stderr)" || bad "resume model warn stderr: $mo"
+grep -q 'recorded with model=model-a while config.toml sets model=model-b' "$mh" && ok "resume records model switch warning in handoff" || bad "resume model warn in handoff"
 
 echo "safety"
 grep -v '^#' "$S" | grep -q -- '--dangerously' && bad "no --dangerously-* flags" || ok "no --dangerously-* flags"
